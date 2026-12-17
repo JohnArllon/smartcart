@@ -1,0 +1,65 @@
+services:
+  db:
+    image: postgres:18-alpine
+    container_name: smartcart-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-smartcart}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smartcart_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-smartcart}
+    volumes:
+      - pg_data:/var/lib/postgresql
+      - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-smartcart} -d ${POSTGRES_DB:-smartcart}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  doc-parser:
+    build: ./doc-parser
+    container_name: smartcart-doc-parser
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  api:
+    build: ./api
+    container_name: smartcart-api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      doc-parser:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-smartcart}:${POSTGRES_PASSWORD:-smartcart_dev_pass}@db:5432/${POSTGRES_DB:-smartcart}?sslmode=disable
+      DOC_PARSER_URL: http://doc-parser:8001
+    ports:
+      - "${API_PORT:-8080}:8080"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+  web:
+      build:
+        context: ./web
+        dockerfile: Dockerfile
+      container_name: smartcart-web
+      restart: unless-stopped
+      depends_on:
+        - api
+      environment:
+        NEXT_PUBLIC_API_URL: http://localhost:8080
+        NEXT_PUBLIC_WORKSPACE_ID: 00000000-0000-0000-0000-000000000001
+      ports:
+        - "${WEB_PORT:-3000}:3000"
+      deploy:
+        resources:
+          limits:
+            memory: 512M
+volumes:
+  pg_data:
