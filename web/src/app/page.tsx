@@ -2,12 +2,13 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 
+// Chaves base das colunas principais do fluxo de compras
 type BuiltinKey = "PANTRY" | "TO_BUY" | "IN_CART" | "BOUGHT";
 
 interface KanbanColumn {
   key: string;
   label: string;
-  locked?: boolean; // No Carrinho e Comprado não podem ser renomeados/excluídos
+  locked?: boolean; // Impede renomear ou excluir colunas críticas (No Carrinho e Comprado)
 }
 
 interface KanbanCard {
@@ -25,8 +26,10 @@ interface KanbanCard {
   best_store_name?: string | null;
 }
 
+// Ordem fixa das últimas colunas para manter o fluxo Comprar | No Carrinho | Comprado
 const TAIL_ORDER = ["TO_BUY", "IN_CART", "BOUGHT"] as const;
 
+// Colunas iniciais padrão caso o usuário ainda não tenha salvo colunas customizadas
 const DEFAULT_COLUMNS: KanbanColumn[] = [
   { key: "PANTRY", label: "Despensa" },
   { key: "TO_BUY", label: "Comprar" },
@@ -34,6 +37,10 @@ const DEFAULT_COLUMNS: KanbanColumn[] = [
   { key: "BOUGHT", label: "Comprado", locked: true },
 ];
 
+/**
+ * Reordena as colunas mantendo categorias/colunas extras na frente
+ * e garantindo Comprar | No Carrinho | Comprado no final (inclusive sobre cache antigo).
+ */
 function normalizeColumnOrder(cols: KanbanColumn[]): KanbanColumn[] {
   const byKey = new Map<string, KanbanColumn>();
 
@@ -43,6 +50,7 @@ function normalizeColumnOrder(cols: KanbanColumn[]): KanbanColumn[] {
     byKey.set(col.key, { ...col, locked });
   }
 
+  // Garante a presença das colunas obrigatórias do fluxo
   if (!byKey.has("TO_BUY")) byKey.set("TO_BUY", { key: "TO_BUY", label: "Comprar" });
   if (!byKey.has("IN_CART")) {
     byKey.set("IN_CART", { key: "IN_CART", label: "No Carrinho", locked: true });
@@ -59,12 +67,15 @@ function normalizeColumnOrder(cols: KanbanColumn[]): KanbanColumn[] {
   return [...leading, ...tail];
 }
 
+// Paleta de cores dos post-its
 const POSTIT_COLORS = ["#FEF08A", "#BBF7D0", "#BAE6FD", "#FBCFE8", "#FED7AA"];
 
+// URL base da API Go e workspace padrão (podem ser sobrescritos por variáveis de ambiente)
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
 const DEFAULT_WORKSPACE_ID =
   process.env.NEXT_PUBLIC_WORKSPACE_ID || "00000000-0000-0000-0000-000000000001";
 
+// Gera um identificador único para colunas criadas pelo usuário
 function slugifyColumnKey(name: string) {
   const base = name
     .normalize("NFD")
@@ -76,50 +87,68 @@ function slugifyColumnKey(name: string) {
 }
 
 export default function SmartCartPage() {
+  // Chaves de cache local isoladas por workspace
   const colsStorageKey = `smartcart_cols_${DEFAULT_WORKSPACE_ID}`;
   const cardsStorageKey = `smartcart_cards_${DEFAULT_WORKSPACE_ID}`;
 
+  // Aba ativa e estado principal do quadro Kanban
   const [activeTab, setActiveTab] = useState<"KANBAN" | "SCAN">("KANBAN");
   const [columns, setColumns] = useState<KanbanColumn[]>(DEFAULT_COLUMNS);
   const [activeCol, setActiveCol] = useState<string>("TO_BUY");
   const [cards, setCards] = useState<KanbanCard[]>([]);
 
-  // Criação de post-it
+  // Campos do formulário para colar um novo post-it
   const [newTitle, setNewTitle] = useState("");
   const [newQty, setNewQty] = useState("1");
   const [newUnit, setNewUnit] = useState("un");
   const [newColor, setNewColor] = useState(POSTIT_COLORS[0]);
 
-  // Gerenciamento de colunas
+  // Estados do gerenciador de colunas (criar, renomear, excluir)
   const [showColManager, setShowColManager] = useState(false);
   const [newColName, setNewColName] = useState("");
   const [renameValue, setRenameValue] = useState("");
 
-  // Seleção múltipla
+  // IDs selecionados para estorno ou remoção em lote
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  // Upload de nota
+  // Estados do modal de edição inline do post-it
+  const [editingCard, setEditingCard] = useState<KanbanCard | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editQty, setEditQty] = useState("1");
+  const [editUnit, setEditUnit] = useState("un");
+  const [editPrice, setEditPrice] = useState("");
+  const [editColor, setEditColor] = useState(POSTIT_COLORS[0]);
+
+  // Estados do modal de confirmação de quantidade + preço ao ir para o carrinho
+  const [cartModalCard, setCartModalCard] = useState<KanbanCard | null>(null);
+  const [cartQtyInput, setCartQtyInput] = useState("1");
+  const [cartPriceInput, setCartPriceInput] = useState("");
+
+  // Estados da aba de envio de NF-e / PDF / imagem
   const [statusMsg, setStatusMsg] = useState("");
   const [parseResult, setParseResult] = useState<string>("");
 
+  // Atualiza cards no estado e salva cópia no localStorage (suporte offline)
   function persistCards(next: KanbanCard[]) {
     setCards(next);
     try {
       localStorage.setItem(cardsStorageKey, JSON.stringify(next));
     } catch {
-      // ignora erro de quota
+      // Ignora erro de quota para não bloquear a interface
     }
   }
 
+  // Atualiza colunas no estado e salva cópia no localStorage
   function persistColumns(next: KanbanColumn[]) {
     setColumns(next);
     try {
       localStorage.setItem(colsStorageKey, JSON.stringify(next));
     } catch {
-      // ignora erro de quota
+      // Ignora erro de quota para não bloquear a interface
     }
   }
 
+  // Hidrata a tela com o cache local e tenta sincronizar os cards com a API Go
   async function loadInitialData() {
     let localCols = DEFAULT_COLUMNS;
     let localCards: KanbanCard[] = [];
@@ -137,7 +166,7 @@ export default function SmartCartPage() {
         localCards = JSON.parse(savedCards) as KanbanCard[];
       }
     } catch {
-      // ignora erro de leitura local
+      // Fallback silencioso se o JSON salvo estiver inválido
     }
 
     setColumns(localCols);
@@ -154,25 +183,29 @@ export default function SmartCartPage() {
         }
       }
     } catch {
-      // mantém cache local offline
+      // Mantém dados locais quando a API está indisponível
     }
   }
 
+  // Carrega dados iniciais apenas na montagem do componente
   useEffect(() => {
     loadInitialData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Resolve o objeto completo da coluna atualmente selecionada
   const currentColObj = useMemo(
     () => columns.find((c) => c.key === activeCol) || columns[0],
     [columns, activeCol]
   );
 
+  // Sincroniza campo de renomear e limpa seleção múltipla ao trocar de aba/coluna
   useEffect(() => {
     setRenameValue(currentColObj?.label || "");
     setSelectedIds([]);
   }, [activeCol, currentColObj?.label]);
 
+  // Cria uma coluna customizada no início da lista (antes das colunas fixas finais)
   function handleCreateColumn(e: React.FormEvent) {
     e.preventDefault();
     const label = newColName.trim();
@@ -187,7 +220,6 @@ export default function SmartCartPage() {
       locked: false,
     };
 
-    // Insere antes de "No Carrinho" e "Comprado"
     const nextCols = normalizeColumnOrder([newCol, ...columns]);
 
     persistColumns(nextCols);
@@ -195,6 +227,7 @@ export default function SmartCartPage() {
     setActiveCol(newCol.key);
   }
 
+  // Renomeia a coluna ativa, bloqueando alterações em No Carrinho e Comprado
   function handleRenameCurrentColumn(e: React.FormEvent) {
     e.preventDefault();
     if (!currentColObj || currentColObj.locked) return;
@@ -207,6 +240,7 @@ export default function SmartCartPage() {
     persistColumns(nextCols);
   }
 
+  // Remove uma coluna customizada e devolve os cards dela para Comprar
   function handleDeleteCurrentColumn() {
     if (!currentColObj || currentColObj.locked) return;
     const fallbackKey = columns.find((c) => c.key === "TO_BUY")?.key || "IN_CART";
@@ -222,6 +256,7 @@ export default function SmartCartPage() {
     setShowColManager(false);
   }
 
+  // Cria um novo post-it na coluna ativa e tenta registrar no backend Go
   async function handleAddCard(e: React.FormEvent) {
     e.preventDefault();
     if (!newTitle.trim()) return;
@@ -267,23 +302,100 @@ export default function SmartCartPage() {
     setNewQty("1");
   }
 
-  async function handleMoveCard(card: KanbanCard, nextCol: string) {
-    let shelfPrice = card.shelf_unit_price;
-    if (nextCol === "IN_CART") {
-      const input = window.prompt(
-        `Preço unitário na prateleira para "${card.title}" (opcional):`,
-        shelfPrice ? String(shelfPrice) : ""
-      );
-      if (input && input.trim() !== "") {
-        const parsed = Number(input.replace(",", "."));
-        if (!Number.isNaN(parsed) && parsed > 0) {
-          shelfPrice = parsed;
-        }
+  // Abre o modal de edição populado com os valores atuais do post-it
+  function openEditModal(card: KanbanCard) {
+    setEditingCard(card);
+    setEditTitle(card.title);
+    setEditQty(String(card.planned_qty));
+    setEditUnit(card.unit_label || "un");
+    setEditPrice(card.shelf_unit_price ? String(card.shelf_unit_price) : "");
+    setEditColor(card.card_color || POSTIT_COLORS[0]);
+  }
+
+  // Salva edição de nome, quantidade, unidade, preço ou cor e tenta sincronizar via PATCH
+  async function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingCard || !editTitle.trim()) return;
+
+    const parsedQty = Math.max(0.1, Number(editQty.replace(",", ".")) || 1);
+    const trimmedPrice = editPrice.trim();
+    const parsedPrice = trimmedPrice === "" ? null : Number(trimmedPrice.replace(",", "."));
+    const finalPrice =
+      parsedPrice !== null && !Number.isNaN(parsedPrice) && parsedPrice >= 0
+        ? parsedPrice
+        : editingCard.shelf_unit_price;
+
+    const updated: KanbanCard = {
+      ...editingCard,
+      title: editTitle.trim(),
+      planned_qty: parsedQty,
+      unit_label: editUnit,
+      shelf_unit_price: finalPrice,
+      card_color: editColor,
+    };
+
+    const nextCards = cards.map((c) => (c.id === updated.id ? updated : c));
+    persistCards(nextCards);
+    setEditingCard(null);
+
+    if (!updated.id.startsWith("local-")) {
+      try {
+        await fetch(`${API_BASE}/api/v1/kanban/${updated.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: updated.title,
+            planned_qty: updated.planned_qty,
+            unit_label: updated.unit_label,
+            shelf_unit_price: updated.shelf_unit_price,
+            card_color: updated.card_color,
+          }),
+        });
+      } catch {
+        // Mantém estado local se o endpoint PATCH ainda não estiver implementado
       }
     }
+  }
 
+  // Abre o modal de conferência de quantidade e preço unitário antes de mover para o carrinho
+  function openCartModal(card: KanbanCard) {
+    setCartModalCard(card);
+    setCartQtyInput(String(card.planned_qty || 1));
+    setCartPriceInput(card.shelf_unit_price ? String(card.shelf_unit_price) : "");
+  }
+
+  // Confirma a entrada em No Carrinho usando a quantidade e o preço informados no modal
+  async function confirmMoveToCart(e: React.FormEvent) {
+    e.preventDefault();
+    if (!cartModalCard) return;
+
+    const qty = Math.max(
+      0.1,
+      Number(cartQtyInput.replace(",", ".")) || cartModalCard.planned_qty || 1
+    );
+    const trimmedPrice = cartPriceInput.trim();
+    const parsedPrice =
+      trimmedPrice === "" ? cartModalCard.shelf_unit_price : Number(trimmedPrice.replace(",", "."));
+    const shelfPrice =
+      parsedPrice !== null && !Number.isNaN(parsedPrice) && parsedPrice >= 0
+        ? parsedPrice
+        : null;
+
+    await applyMoveCard(cartModalCard, "IN_CART", qty, shelfPrice);
+    setCartModalCard(null);
+  }
+
+  // Atualiza coluna, quantidade e preço do card e tenta sincronizar com /move
+  async function applyMoveCard(
+    card: KanbanCard,
+    nextCol: string,
+    qty: number,
+    shelfPrice: number | null
+  ) {
     const nextCards = cards.map((c) =>
-      c.id === card.id ? { ...c, column_status: nextCol, shelf_unit_price: shelfPrice } : c
+      c.id === card.id
+        ? { ...c, column_status: nextCol, planned_qty: qty, shelf_unit_price: shelfPrice }
+        : c
     );
     persistCards(nextCards);
 
@@ -295,15 +407,26 @@ export default function SmartCartPage() {
           body: JSON.stringify({
             column_status: nextCol,
             position: card.position,
+            planned_qty: qty,
             shelf_unit_price: shelfPrice,
           }),
         });
       } catch {
-        // segue com estado local
+        // Segue com o estado local
       }
     }
   }
 
+  // Direciona movimentações para IN_CART ao modal de quantidade/preço; demais colunas movem direto
+  async function handleMoveCard(card: KanbanCard, nextCol: string) {
+    if (nextCol === "IN_CART") {
+      openCartModal(card);
+      return;
+    }
+    await applyMoveCard(card, nextCol, card.planned_qty, card.shelf_unit_price);
+  }
+
+  // Exclui um ou mais cards selecionados e tenta sincronizar DELETE na API
   async function handleDeleteCards(ids: string[]) {
     if (ids.length === 0) return;
     const idSet = new Set(ids);
@@ -316,12 +439,13 @@ export default function SmartCartPage() {
         try {
           await fetch(`${API_BASE}/api/v1/kanban/${id}`, { method: "DELETE" });
         } catch {
-          // ignora falha de rede para não bloquear UX
+          // Ignora falha de rede para não travar a remoção na UI
         }
       }
     }
   }
 
+  // Move em lote todos os cards marcados para uma coluna base (ex.: estornar de Comprado para Comprar)
   function handleBulkReturn(targetCol: BuiltinKey) {
     if (selectedIds.length === 0) return;
     const idSet = new Set(selectedIds);
@@ -332,12 +456,14 @@ export default function SmartCartPage() {
     setSelectedIds([]);
   }
 
+  // Marca ou desmarca um card na seleção múltipla
   function toggleSelect(id: string) {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   }
 
+  // Envia arquivo PDF ou imagem de nota para o parser via API Go
   async function handleUploadDoc(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -354,18 +480,21 @@ export default function SmartCartPage() {
     setStatusMsg(res.ok ? "Leitura concluída! Revise os itens abaixo." : "Falha ao ler documento.");
   }
 
+  // Soma o valor estimado dos itens em No Carrinho (preço unitário * quantidade)
   const cartTotal = useMemo(() => {
     return cards
       .filter((c) => c.column_status === "IN_CART" && c.shelf_unit_price)
       .reduce((acc, c) => acc + Number(c.shelf_unit_price) * Number(c.planned_qty), 0);
   }, [cards]);
 
+  // Cards filtrados pela coluna ativa e flag de "todos selecionados"
   const visibleCards = cards.filter((c) => c.column_status === activeCol);
   const allVisibleSelected =
     visibleCards.length > 0 && visibleCards.every((c) => selectedIds.includes(c.id));
 
   return (
     <main className="min-h-screen bg-slate-100 text-slate-900 pb-24 max-w-md mx-auto">
+      {/* Cabeçalho fixo com subtotal do carrinho e alternância de abas */}
       <header className="sticky top-0 z-10 bg-slate-900 text-white px-4 py-3 flex items-center justify-between shadow">
         <div>
           <h1 className="text-base font-bold">SmartCart</h1>
@@ -395,7 +524,7 @@ export default function SmartCartPage() {
 
       {activeTab === "KANBAN" ? (
         <div className="p-3 space-y-3">
-          {/* Abas das colunas (rolagem horizontal para colunas extras) */}
+          {/* Navegação horizontal entre colunas + gatilho do gerenciador */}
           <div className="flex items-center gap-1.5 bg-white p-1.5 rounded-xl shadow-sm overflow-x-auto">
             {columns.map((col) => {
               const count = cards.filter((c) => c.column_status === col.key).length;
@@ -423,7 +552,7 @@ export default function SmartCartPage() {
             </button>
           </div>
 
-          {/* Gerenciador de colunas */}
+          {/* Painel de criação, renomeação e exclusão de colunas customizadas */}
           {showColManager && (
             <div className="bg-white p-3 rounded-xl shadow-sm space-y-3 border border-slate-200">
               <form onSubmit={handleCreateColumn} className="flex gap-2">
@@ -466,13 +595,15 @@ export default function SmartCartPage() {
                 </form>
               ) : (
                 <p className="text-[11px] text-slate-500">
-                  As colunas <strong>No Carrinho</strong> e <strong>Comprado</strong> são fixas e não podem ser renomeadas ou excluídas; o fluxo termina em <strong>Comprar | No Carrinho | Comprado</strong>.
+                  As colunas <strong>No Carrinho</strong> e <strong>Comprado</strong> são fixas e não
+                  podem ser renomeadas ou excluídas; o fluxo termina em{" "}
+                  <strong>Comprar | No Carrinho | Comprado</strong>.
                 </p>
               )}
             </div>
           )}
 
-          {/* Adicionar novo post-it */}
+          {/* Formulário rápido para adicionar post-it na coluna ativa */}
           <form onSubmit={handleAddCard} className="bg-white p-3 rounded-xl shadow-sm space-y-2">
             <div className="flex gap-2">
               <input
@@ -522,7 +653,7 @@ export default function SmartCartPage() {
             </div>
           </form>
 
-          {/* Barra de seleção múltipla / estorno em lote */}
+          {/* Barra de seleção múltipla, estorno e remoção em lote */}
           {visibleCards.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl shadow-sm text-xs">
               <label className="flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
@@ -567,7 +698,7 @@ export default function SmartCartPage() {
             </div>
           )}
 
-          {/* Lista de post-its da coluna */}
+          {/* Lista de post-its da coluna atual */}
           <div className="space-y-2.5">
             {visibleCards.length === 0 ? (
               <p className="text-center text-sm text-slate-500 py-8">Nenhum post-it nesta coluna.</p>
@@ -588,7 +719,10 @@ export default function SmartCartPage() {
                     <div>
                       <div className="font-bold text-sm text-slate-900">{card.title}</div>
                       <div className="text-xs text-slate-700 mt-0.5">
-                        Qtd: <strong>{card.planned_qty} {card.unit_label}</strong>
+                        Qtd:{" "}
+                        <strong>
+                          {card.planned_qty} {card.unit_label}
+                        </strong>
                         {card.shelf_unit_price
                           ? ` • Prateleira: R$ ${card.shelf_unit_price.toFixed(2)}`
                           : ""}
@@ -596,6 +730,7 @@ export default function SmartCartPage() {
                     </div>
                   </div>
 
+                  {/* Botões de transição de etapa, edição inline e remoção individual */}
                   <div className="flex flex-col gap-1 shrink-0">
                     {activeCol !== "IN_CART" && activeCol !== "BOUGHT" && (
                       <button
@@ -626,6 +761,13 @@ export default function SmartCartPage() {
                     )}
                     <button
                       type="button"
+                      onClick={() => openEditModal(card)}
+                      className="bg-white/90 text-slate-900 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-black/15"
+                    >
+                      Editar
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleDeleteCards([card.id])}
                       className="bg-white/80 text-rose-700 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-rose-200"
                     >
@@ -638,6 +780,7 @@ export default function SmartCartPage() {
           </div>
         </div>
       ) : (
+        /* Aba de upload de PDF (CamScanner/impressora) ou foto de cupom */
         <div className="p-4 space-y-3">
           <div className="bg-white p-4 rounded-xl shadow-sm space-y-3">
             <h2 className="font-bold text-sm">Enviar PDF (CamScanner / Impressora) ou Foto</h2>
@@ -654,6 +797,146 @@ export default function SmartCartPage() {
               </pre>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Modal: solicita quantidade e preço unitário ao mover o post-it para No Carrinho */}
+      {cartModalCard && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={confirmMoveToCart}
+            className="bg-white w-full max-w-sm rounded-2xl p-4 shadow-xl space-y-3"
+          >
+            <h2 className="text-sm font-bold text-slate-900">
+              Mover para o carrinho — {cartModalCard.title}
+            </h2>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-xs font-medium text-slate-700 space-y-1">
+                <span>Quantidade ({cartModalCard.unit_label})</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0.1"
+                  value={cartQtyInput}
+                  onChange={(e) => setCartQtyInput(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  autoFocus
+                />
+              </label>
+              <label className="text-xs font-medium text-slate-700 space-y-1">
+                <span>Preço unit. (R$)</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="opcional"
+                  value={cartPriceInput}
+                  onChange={(e) => setCartPriceInput(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCartModalCard(null)}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white"
+              >
+                Confirmar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: edição completa do post-it (nome, quantidade, unidade, preço e cor) */}
+      {editingCard && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEdit}
+            className="bg-white w-full max-w-sm rounded-2xl p-4 shadow-xl space-y-3"
+          >
+            <h2 className="text-sm font-bold text-slate-900">Editar post-it</h2>
+            <label className="block text-xs font-medium text-slate-700 space-y-1">
+              <span>Nome</span>
+              <input
+                type="text"
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                required
+              />
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="text-xs font-medium text-slate-700 space-y-1">
+                <span>Qtd</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0.1"
+                  value={editQty}
+                  onChange={(e) => setEditQty(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-2 py-2 text-sm"
+                />
+              </label>
+              <label className="text-xs font-medium text-slate-700 space-y-1">
+                <span>Unidade</span>
+                <select
+                  value={editUnit}
+                  onChange={(e) => setEditUnit(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-2 py-2 text-sm bg-white"
+                >
+                  <option value="un">un</option>
+                  <option value="kg">kg</option>
+                  <option value="L">L</option>
+                </select>
+              </label>
+              <label className="text-xs font-medium text-slate-700 space-y-1">
+                <span>Preço (R$)</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="—"
+                  value={editPrice}
+                  onChange={(e) => setEditPrice(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-2 py-2 text-sm"
+                />
+              </label>
+            </div>
+            <div className="flex gap-1.5 pt-1">
+              {POSTIT_COLORS.map((hex) => (
+                <button
+                  type="button"
+                  key={hex}
+                  onClick={() => setEditColor(hex)}
+                  style={{ backgroundColor: hex }}
+                  className={`w-6 h-6 rounded-full border ${
+                    editColor === hex ? "ring-2 ring-slate-900 scale-110" : "border-slate-300"
+                  }`}
+                />
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingCard(null)}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white"
+              >
+                Salvar
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </main>
