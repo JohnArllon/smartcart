@@ -118,6 +118,12 @@ export default function SmartCartPage() {
   const [editUnit, setEditUnit] = useState("un");
   const [editPrice, setEditPrice] = useState("");
   const [editColor, setEditColor] = useState(POSTIT_COLORS[0]);
+  
+  // Coluna/categoria escolhida no modal de edição para mover o card livremente
+  const [editColumn, setEditColumn] = useState("TO_BUY");
+  
+  // Coluna destino padrão para movimentação em lote na barra de seleção
+  const [bulkTargetCol, setBulkTargetCol] = useState("TO_BUY");
 
   // Estados do modal de confirmação de quantidade + preço ao ir para o carrinho
   const [cartModalCard, setCartModalCard] = useState<KanbanCard | null>(null);
@@ -310,6 +316,7 @@ export default function SmartCartPage() {
     setEditUnit(card.unit_label || "un");
     setEditPrice(card.shelf_unit_price ? String(card.shelf_unit_price) : "");
     setEditColor(card.card_color || POSTIT_COLORS[0]);
+    setEditColumn(card.column_status);
   }
 
   // Salva edição de nome, quantidade, unidade, preço ou cor e tenta sincronizar via PATCH
@@ -332,6 +339,8 @@ export default function SmartCartPage() {
       unit_label: editUnit,
       shelf_unit_price: finalPrice,
       card_color: editColor,
+      column_status: editColumn,
+      category: columns.find((c) => c.key === editColumn)?.label || editingCard.category,
     };
 
     const nextCards = cards.map((c) => (c.id === updated.id ? updated : c));
@@ -454,6 +463,53 @@ export default function SmartCartPage() {
     );
     persistCards(nextCards);
     setSelectedIds([]);
+  }
+
+  // Move em lote os post-its marcados para qualquer coluna escolhida (customizada ou fixa)
+  async function handleBulkMoveToColumn(targetCol: string) {
+    if (selectedIds.length === 0) return;
+
+    // Se houver 1 item indo para o carrinho, reaproveita o modal de quantidade e preço
+    if (targetCol === "IN_CART" && selectedIds.length === 1) {
+      const card = cards.find((c) => c.id === selectedIds[0]);
+      if (card) {
+        openCartModal(card);
+        return;
+      }
+    }
+
+    const idSet = new Set(selectedIds);
+    const targetLabel = columns.find((c) => c.key === targetCol)?.label;
+    const nextCards = cards.map((c) =>
+      idSet.has(c.id)
+        ? {
+            ...c,
+            column_status: targetCol,
+            category: targetLabel || c.category,
+          }
+        : c
+    );
+    persistCards(nextCards);
+    setSelectedIds([]);
+
+    for (const id of selectedIds) {
+      if (!id.startsWith("local-")) {
+        const card = cards.find((c) => c.id === id);
+        try {
+          await fetch(`${API_BASE}/api/v1/kanban/${id}/move`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              column_status: targetCol,
+              position: card?.position ?? 1,
+              shelf_unit_price: card?.shelf_unit_price ?? null,
+            }),
+          });
+        } catch {
+          // Mantém o estado local se a API falhar
+        }
+      }
+    }
   }
 
   // Marca ou desmarca um card na seleção múltipla
@@ -691,6 +747,26 @@ export default function SmartCartPage() {
                     onClick={() => handleDeleteCards(selectedIds)}
                     className="bg-rose-600 text-white font-semibold px-2.5 py-1 rounded-lg"
                   >
+                    {/* Seletor de coluna destino para mover vários post-its de uma vez */}
+                  <select
+                    value={bulkTargetCol}
+                    onChange={(e) => setBulkTargetCol(e.target.value)}
+                    className="border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white text-slate-800"
+                    aria-label="Coluna destino para mover selecionados"
+                  >
+                    {columns.map((col) => (
+                      <option key={col.key} value={col.key}>
+                        Mover → {col.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkMoveToColumn(bulkTargetCol)}
+                    className="bg-slate-900 text-white font-semibold px-2.5 py-1 rounded-lg"
+                  >
+                    Aplicar
+                  </button>
                     Remover ({selectedIds.length})
                   </button>
                 </div>
@@ -871,6 +947,21 @@ export default function SmartCartPage() {
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
                 required
               />
+            </label>
+            {/* Permite trocar o post-it de coluna/categoria livremente ao salvar */}
+            <label className="block text-xs font-medium text-slate-700 space-y-1">
+              <span>Coluna / Categoria</span>
+              <select
+                value={editColumn}
+                onChange={(e) => setEditColumn(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+              >
+                {columns.map((col) => (
+                  <option key={col.key} value={col.key}>
+                    {col.label}
+                  </option>
+                ))}
+              </select>
             </label>
             <div className="grid grid-cols-3 gap-2">
               <label className="text-xs font-medium text-slate-700 space-y-1">
