@@ -1,6 +1,21 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import {
+  DndContext,
+  closestCenter,
+  PointerSensor,
+  TouchSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  verticalListSortingStrategy,
+  arrayMove,
+} from "@dnd-kit/sortable";
+import { SortableCard } from "../components/SortableCard";
 
 // Chaves base das colunas principais do fluxo de compras
 type BuiltinKey = "PANTRY" | "TO_BUY" | "IN_CART" | "BOUGHT";
@@ -151,6 +166,41 @@ export default function SmartCartPage() {
   // IDs selecionados para estorno, movimentação ou remoção em lote
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
+  const orderStorageKey = `smartcart_order_${DEFAULT_WORKSPACE_ID}`;
+  const [cardOrder, setCardOrder] = useState<Record<string, string[]>>({});
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(orderStorageKey);
+      if (saved) setCardOrder(JSON.parse(saved));
+    } catch {
+      // ignora erro de leitura
+    }
+  }, [orderStorageKey]);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 5 } })
+  );
+
+  function handleDragEnd(event: DragEndEvent) {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+
+    const currentIds = visibleCards.map((c) => c.id);
+    const oldIndex = currentIds.indexOf(String(active.id));
+    const newIndex = currentIds.indexOf(String(over.id));
+    if (oldIndex === -1 || newIndex === -1) return;
+
+    const reorderedIds = arrayMove(currentIds, oldIndex, newIndex);
+    const nextOrder = { ...cardOrder, [activeCol]: reorderedIds };
+    setCardOrder(nextOrder);
+    try {
+      localStorage.setItem(orderStorageKey, JSON.stringify(nextOrder));
+    } catch {
+      // ignora erro de quota
+    }
+  }
 
   // Estados do modal de edição inline do post-it
   const [editingCard, setEditingCard] = useState<KanbanCard | null>(null);
@@ -732,10 +782,22 @@ export default function SmartCartPage() {
   // Cards filtrados pela coluna ativa e flag de "todos selecionados"
   const normalizeSearch = (text: string) =>
     text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  const visibleCards = cards.filter((c) => {
+  const rawVisibleCards = cards.filter((c) => {
     if (!searchQuery.trim()) return c.column_status === activeCol;
     return normalizeSearch(c.title || "").includes(normalizeSearch(searchQuery.trim()));
   });
+
+  const visibleCards = useMemo(() => {
+    if (searchQuery.trim()) return rawVisibleCards;
+    const savedIds = cardOrder[activeCol];
+    if (!savedIds || savedIds.length === 0) return rawVisibleCards;
+    const orderMap = new Map(savedIds.map((id, idx) => [id, idx]));
+    return [...rawVisibleCards].sort((a, b) => {
+      const idxA = orderMap.has(a.id) ? orderMap.get(a.id)! : Number.MAX_SAFE_INTEGER;
+      const idxB = orderMap.has(b.id) ? orderMap.get(b.id)! : Number.MAX_SAFE_INTEGER;
+      return idxA - idxB;
+    });
+  }, [rawVisibleCards, cardOrder, activeCol, searchQuery]);
   const allVisibleSelected =
     visibleCards.length > 0 && visibleCards.every((c) => selectedIds.includes(c.id));
 
@@ -996,13 +1058,17 @@ export default function SmartCartPage() {
           )}
 
           {/* Lista de post-its da coluna atual */}
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+          <SortableContext items={visibleCards.map((c) => c.id)} strategy={verticalListSortingStrategy}>
           <div className="space-y-2.5">
             {visibleCards.length === 0 ? (
               <p className="text-center text-sm text-slate-500 py-8">Nenhum post-it nesta coluna.</p>
             ) : (
               visibleCards.map((card) => (
-                <div
+                <SortableCard
                   key={card.id}
+                  id={card.id}
+                  disabled={Boolean(searchQuery.trim())}
                   style={{ backgroundColor: card.card_color || "#FEF08A" }}
                   className="p-3.5 rounded-xl shadow-sm border border-black/10 flex items-start justify-between gap-2"
                 >
@@ -1082,10 +1148,12 @@ export default function SmartCartPage() {
                       Retirar
                     </button>
                   </div>
-                </div>
+                </SortableCard>
               ))
             )}
           </div>
+          </SortableContext>
+          </DndContext>
         </div>
       ) : (
         /* Aba de upload, revisão editável e importação de PDF / foto de cupom */
