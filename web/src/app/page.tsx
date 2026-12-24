@@ -977,7 +977,7 @@ export default function SmartCartPage() {
           {/* Barra de seleção múltipla, estorno, movimentação e remoção em lote */}
           {visibleCards.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl shadow-sm text-xs">
-              <div className="w-full mb-2 relative">
+              <div className="w-full mb-2 sticky top-[60px] z-10 bg-slate-100/95 backdrop-blur-sm py-1.5 -mx-1 px-1 rounded-lg relative">
                 <input
                   type="text"
                   value={searchQuery}
