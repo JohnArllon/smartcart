@@ -35,7 +35,9 @@ export function SortableCard({
     opacity: isDragging ? 0.65 : 1,
     zIndex: isDragging ? 50 : undefined,
     position: isDragging ? "relative" : undefined,
-    touchAction: disabled ? "auto" : "manipulation",
+    touchAction: disabled ? "auto" : "none",
+    userSelect: "none",
+    WebkitUserSelect: "none",
   };
 
   return (
