@@ -150,6 +150,7 @@ export default function SmartCartPage() {
 
   // IDs selecionados para estorno, movimentação ou remoção em lote
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
 
   // Estados do modal de edição inline do post-it
   const [editingCard, setEditingCard] = useState<KanbanCard | null>(null);
@@ -729,7 +730,13 @@ export default function SmartCartPage() {
   }, [cards]);
 
   // Cards filtrados pela coluna ativa e flag de "todos selecionados"
-  const visibleCards = cards.filter((c) => c.column_status === activeCol);
+  const normalizeSearch = (text: string) =>
+    text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const visibleCards = cards.filter((c) => {
+    if (c.column_status !== activeCol) return false;
+    if (!searchQuery.trim()) return true;
+    return normalizeSearch(c.title || "").includes(normalizeSearch(searchQuery.trim()));
+  });
   const allVisibleSelected =
     visibleCards.length > 0 && visibleCards.every((c) => selectedIds.includes(c.id));
 
@@ -909,6 +916,25 @@ export default function SmartCartPage() {
           {/* Barra de seleção múltipla, estorno, movimentação e remoção em lote */}
           {visibleCards.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl shadow-sm text-xs">
+              <div className="w-full mb-2 relative">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar item nesta aba..."
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs pr-8 bg-white focus:outline-none focus:ring-2 focus:ring-slate-400"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-sm font-bold px-1"
+                    aria-label="Limpar busca"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
               <label className="flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
