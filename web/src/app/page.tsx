@@ -733,8 +733,7 @@ export default function SmartCartPage() {
   const normalizeSearch = (text: string) =>
     text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const visibleCards = cards.filter((c) => {
-    if (c.column_status !== activeCol) return false;
-    if (!searchQuery.trim()) return true;
+    if (!searchQuery.trim()) return c.column_status === activeCol;
     return normalizeSearch(c.title || "").includes(normalizeSearch(searchQuery.trim()));
   });
   const allVisibleSelected =
@@ -921,7 +920,7 @@ export default function SmartCartPage() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Buscar item nesta aba..."
+                  placeholder="Buscar item em todas as abas..."
                   className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs pr-8 bg-white focus:outline-none focus:ring-2 focus:ring-slate-400"
                 />
                 {searchQuery && (
