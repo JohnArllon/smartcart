@@ -26,6 +26,37 @@ interface KanbanCard {
   best_store_name?: string | null;
 }
 
+// Item editável gerado a partir do retorno do doc-parser antes de importar ao Kanban
+interface ParsedItemDraft {
+  id: string;
+  selected: boolean;
+  barcode_or_code: string | null;
+  raw_description: string;
+  quantity: number;
+  unit: string;
+  unit_price: number;
+  total_price: number;
+}
+
+// Contrato da resposta de /api/v1/receipts/parse-document
+interface ParsedReceiptResponse {
+  source_type: string;
+  access_key: string | null;
+  store_cnpj: string | null;
+  store_name: string;
+  issued_at: string;
+  total_amount: number;
+  items: Array<{
+    barcode_or_code?: string | null;
+    raw_description: string;
+    quantity: number;
+    unit: string;
+    unit_price: number;
+    total_price: number;
+  }>;
+  raw_text_preview?: string | null;
+}
+
 // Ordem fixa das últimas colunas para manter o fluxo Comprar | No Carrinho | Comprado
 const TAIL_ORDER = ["TO_BUY", "IN_CART", "BOUGHT"] as const;
 
@@ -75,6 +106,15 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
 const DEFAULT_WORKSPACE_ID =
   process.env.NEXT_PUBLIC_WORKSPACE_ID || "00000000-0000-0000-0000-000000000001";
 
+// Resolve a API Go usando o host atual quando acessado pelo celular na LAN (ex.: 192.168.0.19:8080)
+function resolveApiBase(): string {
+  if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
+  if (typeof window !== "undefined" && window.location.hostname !== "localhost") {
+    return `http://${window.location.hostname}:8080`;
+  }
+  return API_BASE;
+}
+
 // Gera um identificador único para colunas criadas pelo usuário
 function slugifyColumnKey(name: string) {
   const base = name
@@ -108,7 +148,7 @@ export default function SmartCartPage() {
   const [newColName, setNewColName] = useState("");
   const [renameValue, setRenameValue] = useState("");
 
-  // IDs selecionados para estorno ou remoção em lote
+  // IDs selecionados para estorno, movimentação ou remoção em lote
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // Estados do modal de edição inline do post-it
@@ -118,10 +158,10 @@ export default function SmartCartPage() {
   const [editUnit, setEditUnit] = useState("un");
   const [editPrice, setEditPrice] = useState("");
   const [editColor, setEditColor] = useState(POSTIT_COLORS[0]);
-  
+
   // Coluna/categoria escolhida no modal de edição para mover o card livremente
   const [editColumn, setEditColumn] = useState("TO_BUY");
-  
+
   // Coluna destino padrão para movimentação em lote na barra de seleção
   const [bulkTargetCol, setBulkTargetCol] = useState("TO_BUY");
 
@@ -130,9 +170,14 @@ export default function SmartCartPage() {
   const [cartQtyInput, setCartQtyInput] = useState("1");
   const [cartPriceInput, setCartPriceInput] = useState("");
 
-  // Estados da aba de envio de NF-e / PDF / imagem
+  // Estados da aba de envio, revisão e importação de NF-e / PDF / imagem
   const [statusMsg, setStatusMsg] = useState("");
   const [parseResult, setParseResult] = useState<string>("");
+  const [parsedMeta, setParsedMeta] = useState<Omit<ParsedReceiptResponse, "items"> | null>(null);
+  const [draftItems, setDraftItems] = useState<ParsedItemDraft[]>([]);
+  const [importTargetCol, setImportTargetCol] = useState<string>("TO_BUY");
+  const [importingReceipt, setImportingReceipt] = useState(false);
+  const [showRawJson, setShowRawJson] = useState(false);
 
   // Atualiza cards no estado e salva cópia no localStorage (suporte offline)
   function persistCards(next: KanbanCard[]) {
@@ -157,31 +202,59 @@ export default function SmartCartPage() {
   // Hidrata a tela com o cache local e tenta sincronizar os cards com a API Go
   async function loadInitialData() {
     let localCols = DEFAULT_COLUMNS;
-    let localCards: KanbanCard[] = [];
-
     try {
       const savedCols = localStorage.getItem(colsStorageKey);
       if (savedCols) {
-        const parsed = JSON.parse(savedCols) as KanbanColumn[];
+        const parsed = JSON.parse(savedCols);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          localCols = normalizeColumnOrder(parsed);
+          localCols = parsed;
         }
       }
-      const savedCards = localStorage.getItem(cardsStorageKey);
-      if (savedCards) {
-        localCards = JSON.parse(savedCards) as KanbanCard[];
+    } catch {
+      // Mantém DEFAULT_COLUMNS se o localStorage estiver inválido
+    }
+    let localCards: KanbanCard[] = [];
+
+    try {
+      const res = await fetch(`${resolveApiBase()}/api/v1/kanban?workspace_id=${DEFAULT_WORKSPACE_ID}`);
+      if (res.ok) {
+        const data: KanbanCard[] = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          persistCards(data);
+
+          // Reconstrói colunas customizadas que existem nos cards vindos da API
+          // mas ainda não estão no localStorage deste dispositivo (ex.: smartphone)
+          const mergedCols = [...localCols];
+          const existingKeys = new Set(mergedCols.map((c) => c.key));
+
+          for (const card of data) {
+            if (!card.column_status || existingKeys.has(card.column_status)) continue;
+            mergedCols.push({
+              key: card.column_status,
+              label:
+                card.category && card.category.trim() !== ""
+                  ? card.category.trim()
+                  : card.column_status.replace(/^CUSTOM_/, "").replace(/_/g, " "),
+              locked: false,
+            });
+            existingKeys.add(card.column_status);
+          }
+
+          const normalized = normalizeColumnOrder(mergedCols);
+          persistColumns(normalized);
+        }
       }
     } catch {
-      // Fallback silencioso se o JSON salvo estiver inválido
+      // Mantém dados locais quando a API está indisponível
     }
 
-    setColumns(localCols);
+    // setColumns(localCols);
     if (localCards.length > 0) {
       setCards(localCards);
     }
 
     try {
-      const res = await fetch(`${API_BASE}/api/v1/kanban?workspace_id=${DEFAULT_WORKSPACE_ID}`);
+      const res = await fetch(`${resolveApiBase()}/api/v1/kanban?workspace_id=${DEFAULT_WORKSPACE_ID}`);
       if (res.ok) {
         const data: KanbanCard[] = await res.json();
         if (Array.isArray(data) && data.length > 0) {
@@ -267,6 +340,7 @@ export default function SmartCartPage() {
     e.preventDefault();
     if (!newTitle.trim()) return;
 
+    const apiBase = resolveApiBase();
     const tempCard: KanbanCard = {
       id: `local-${Date.now()}`,
       workspace_id: DEFAULT_WORKSPACE_ID,
@@ -281,7 +355,7 @@ export default function SmartCartPage() {
     };
 
     try {
-      const res = await fetch(`${API_BASE}/api/v1/kanban`, {
+      const res = await fetch(`${apiBase}/api/v1/kanban`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -349,7 +423,7 @@ export default function SmartCartPage() {
 
     if (!updated.id.startsWith("local-")) {
       try {
-        await fetch(`${API_BASE}/api/v1/kanban/${updated.id}`, {
+        await fetch(`${resolveApiBase()}/api/v1/kanban/${updated.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -361,7 +435,7 @@ export default function SmartCartPage() {
           }),
         });
       } catch {
-        // Mantém estado local se o endpoint PATCH ainda não estiver implementado
+        // Mantém estado local se o endpoint PATCH falhar
       }
     }
   }
@@ -410,7 +484,7 @@ export default function SmartCartPage() {
 
     if (!card.id.startsWith("local-")) {
       try {
-        await fetch(`${API_BASE}/api/v1/kanban/${card.id}/move`, {
+        await fetch(`${resolveApiBase()}/api/v1/kanban/${card.id}/move`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -443,10 +517,11 @@ export default function SmartCartPage() {
     persistCards(nextCards);
     setSelectedIds((prev) => prev.filter((id) => !idSet.has(id)));
 
+    const apiBase = resolveApiBase();
     for (const id of ids) {
       if (!id.startsWith("local-")) {
         try {
-          await fetch(`${API_BASE}/api/v1/kanban/${id}`, { method: "DELETE" });
+          await fetch(`${apiBase}/api/v1/kanban/${id}`, { method: "DELETE" });
         } catch {
           // Ignora falha de rede para não travar a remoção na UI
         }
@@ -492,11 +567,12 @@ export default function SmartCartPage() {
     persistCards(nextCards);
     setSelectedIds([]);
 
+    const apiBase = resolveApiBase();
     for (const id of selectedIds) {
       if (!id.startsWith("local-")) {
         const card = cards.find((c) => c.id === id);
         try {
-          await fetch(`${API_BASE}/api/v1/kanban/${id}/move`, {
+          await fetch(`${apiBase}/api/v1/kanban/${id}/move`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -519,21 +595,130 @@ export default function SmartCartPage() {
     );
   }
 
-  // Envia arquivo PDF ou imagem de nota para o parser via API Go
+  // Envia arquivo PDF ou imagem de nota para o parser via API Go e monta a revisão editável
   async function handleUploadDoc(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+
     setStatusMsg("Processando nota/documento...");
+    setParsedMeta(null);
+    setDraftItems([]);
+
     const formData = new FormData();
     formData.append("file", file);
 
-    const res = await fetch(`${API_BASE}/api/v1/receipts/parse-document`, {
-      method: "POST",
-      body: formData,
-    });
-    const text = await res.text();
-    setParseResult(text);
-    setStatusMsg(res.ok ? "Leitura concluída! Revise os itens abaixo." : "Falha ao ler documento.");
+    try {
+      const res = await fetch(`${resolveApiBase()}/api/v1/receipts/parse-document`, {
+        method: "POST",
+        body: formData,
+      });
+      const text = await res.text();
+      setParseResult(text);
+
+      if (!res.ok) {
+        setStatusMsg("Falha ao ler documento.");
+        return;
+      }
+
+      const data = JSON.parse(text) as ParsedReceiptResponse;
+      const { items: rawItems, ...meta } = data;
+      setParsedMeta(meta);
+      setDraftItems(
+        (rawItems || []).map((item, idx) => ({
+          id: `draft-${Date.now()}-${idx}`,
+          selected: true,
+          barcode_or_code: item.barcode_or_code ?? null,
+          raw_description: item.raw_description,
+          quantity: Number(item.quantity) || 1,
+          unit: (item.unit || "un").toLowerCase(),
+          unit_price: Number(item.unit_price) || 0,
+          total_price: Number(item.total_price) || 0,
+        }))
+      );
+      setStatusMsg("Leitura concluída! Revise os itens abaixo.");
+    } catch {
+      setStatusMsg("Erro de rede ao enviar o documento.");
+    }
+  }
+
+  // Atualiza um campo do rascunho e recalcula o total da linha quando qtd ou preço mudam
+  function updateDraftItem(
+    id: string,
+    patch: Partial<
+      Pick<ParsedItemDraft, "selected" | "raw_description" | "quantity" | "unit" | "unit_price">
+    >
+  ) {
+    setDraftItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const next = { ...item, ...patch };
+        if ("quantity" in patch || "unit_price" in patch) {
+          next.total_price = Number((next.quantity * next.unit_price).toFixed(2));
+        }
+        return next;
+      })
+    );
+  }
+
+  // Importa os itens marcados para o Kanban via POST /api/v1/kanban (com fallback offline)
+  async function handleImportDraftItems() {
+    const selected = draftItems.filter((d) => d.selected && d.raw_description.trim());
+    if (selected.length === 0 || importingReceipt) return;
+
+    setImportingReceipt(true);
+    const targetColObj = columns.find((c) => c.key === importTargetCol);
+    const createdCards: KanbanCard[] = [];
+    const apiBase = resolveApiBase();
+
+    for (let i = 0; i < selected.length; i++) {
+      const item = selected[i];
+      const payload = {
+        workspace_id: DEFAULT_WORKSPACE_ID,
+        title: item.raw_description.trim(),
+        category: parsedMeta?.store_name || targetColObj?.label || "Mercado",
+        card_color: POSTIT_COLORS[0],
+        column_status: importTargetCol,
+        planned_qty: item.quantity || 1,
+        unit_label: item.unit || "un",
+        shelf_unit_price: item.unit_price > 0 ? item.unit_price : null,
+      };
+
+      try {
+        const res = await fetch(`${apiBase}/api/v1/kanban`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          createdCards.push((await res.json()) as KanbanCard);
+          continue;
+        }
+      } catch {
+        // Fallback local se a API falhar durante o teste mobile
+      }
+
+      createdCards.push({
+        id: `local-${Date.now()}-${i}`,
+        workspace_id: DEFAULT_WORKSPACE_ID,
+        title: payload.title,
+        category: payload.category,
+        card_color: payload.card_color,
+        column_status: payload.column_status,
+        position: cards.length + i + 1,
+        planned_qty: payload.planned_qty,
+        unit_label: payload.unit_label,
+        shelf_unit_price: payload.shelf_unit_price,
+        best_store_name: parsedMeta?.store_name ?? null,
+      });
+    }
+
+    persistCards([...cards, ...createdCards]);
+    setImportingReceipt(false);
+    setActiveCol(importTargetCol);
+    setActiveTab("KANBAN");
+    setStatusMsg(
+      `${createdCards.length} item(ns) importado(s) para ${targetColObj?.label || "Kanban"}.`
+    );
   }
 
   // Soma o valor estimado dos itens em No Carrinho (preço unitário * quantidade)
@@ -548,6 +733,14 @@ export default function SmartCartPage() {
   const allVisibleSelected =
     visibleCards.length > 0 && visibleCards.every((c) => selectedIds.includes(c.id));
 
+  const selectedDraftTotal = useMemo(
+    () =>
+      draftItems
+        .filter((d) => d.selected)
+        .reduce((acc, d) => acc + Number(d.total_price || 0), 0),
+    [draftItems]
+  );
+
   return (
     <main className="min-h-screen bg-slate-100 text-slate-900 pb-24 max-w-md mx-auto">
       {/* Cabeçalho fixo com subtotal do carrinho e alternância de abas */}
@@ -555,11 +748,13 @@ export default function SmartCartPage() {
         <div>
           <h1 className="text-base font-bold">SmartCart</h1>
           <p className="text-xs text-slate-300">
-            Carrinho: <span className="font-semibold text-emerald-300">R$ {cartTotal.toFixed(2)}</span>
+            Carrinho:{" "}
+            <span className="font-semibold text-emerald-300">R$ {cartTotal.toFixed(2)}</span>
           </p>
         </div>
         <div className="flex gap-2 text-xs">
           <button
+            type="button"
             onClick={() => setActiveTab("KANBAN")}
             className={`px-3 py-1.5 rounded-lg font-medium ${
               activeTab === "KANBAN" ? "bg-amber-300 text-slate-950" : "bg-slate-800 text-slate-200"
@@ -568,6 +763,7 @@ export default function SmartCartPage() {
             Post-its
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab("SCAN")}
             className={`px-3 py-1.5 rounded-lg font-medium ${
               activeTab === "SCAN" ? "bg-amber-300 text-slate-950" : "bg-slate-800 text-slate-200"
@@ -587,6 +783,7 @@ export default function SmartCartPage() {
               const selected = activeCol === col.key;
               return (
                 <button
+                  type="button"
                   key={col.key}
                   onClick={() => setActiveCol(col.key)}
                   className={`shrink-0 py-2 px-3 rounded-lg text-xs font-semibold flex flex-col items-center ${
@@ -709,7 +906,7 @@ export default function SmartCartPage() {
             </div>
           </form>
 
-          {/* Barra de seleção múltipla, estorno e remoção em lote */}
+          {/* Barra de seleção múltipla, estorno, movimentação e remoção em lote */}
           {visibleCards.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl shadow-sm text-xs">
               <label className="flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
@@ -732,7 +929,7 @@ export default function SmartCartPage() {
               </label>
 
               {selectedIds.length > 0 && (
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {activeCol === "BOUGHT" && (
                     <button
                       type="button"
@@ -742,12 +939,6 @@ export default function SmartCartPage() {
                       ↩ Comprar
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteCards(selectedIds)}
-                    className="bg-rose-600 text-white font-semibold px-2.5 py-1 rounded-lg"
-                  >
-                    {/* Seletor de coluna destino para mover vários post-its de uma vez */}
                   <select
                     value={bulkTargetCol}
                     onChange={(e) => setBulkTargetCol(e.target.value)}
@@ -767,6 +958,11 @@ export default function SmartCartPage() {
                   >
                     Aplicar
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteCards(selectedIds)}
+                    className="bg-rose-600 text-white font-semibold px-2.5 py-1 rounded-lg"
+                  >
                     Remover ({selectedIds.length})
                   </button>
                 </div>
@@ -844,7 +1040,18 @@ export default function SmartCartPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDeleteCards([card.id])}
+                      onClick={() => {
+                        const origin = columns.find(
+                          (c) =>
+                            c.label.trim().toLowerCase() === (card.category || "").trim().toLowerCase() &&
+                            !["TO_BUY", "IN_CART", "BOUGHT"].includes(c.key)
+                        );
+                        if (origin && ["TO_BUY", "IN_CART"].includes(card.column_status)) {
+                          handleMoveCard(card, origin.key);
+                        } else {
+                          handleDeleteCards([card.id]);
+                        }
+                      }}
                       className="bg-white/80 text-rose-700 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-rose-200"
                     >
                       Retirar
@@ -856,7 +1063,7 @@ export default function SmartCartPage() {
           </div>
         </div>
       ) : (
-        /* Aba de upload de PDF (CamScanner/impressora) ou foto de cupom */
+        /* Aba de upload, revisão editável e importação de PDF / foto de cupom */
         <div className="p-4 space-y-3">
           <div className="bg-white p-4 rounded-xl shadow-sm space-y-3">
             <h2 className="font-bold text-sm">Enviar PDF (CamScanner / Impressora) ou Foto</h2>
@@ -867,10 +1074,135 @@ export default function SmartCartPage() {
               className="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-slate-900 file:text-white file:font-semibold"
             />
             {statusMsg && <p className="text-xs font-medium text-slate-700">{statusMsg}</p>}
+
+            {parsedMeta && (
+              <div className="border-t border-slate-200 pt-3 space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-slate-900">{parsedMeta.store_name}</div>
+                    <div className="text-[11px] text-slate-500">
+                      CNPJ: {parsedMeta.store_cnpj || "—"} •{" "}
+                      {parsedMeta.issued_at.slice(0, 16).replace("T", " ")}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-semibold text-slate-900">
+                      Cupom: R$ {parsedMeta.total_amount.toFixed(2)}
+                    </div>
+                    <div className="text-[11px] text-slate-600">
+                      Marcados: R$ {selectedDraftTotal.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                {Math.abs(selectedDraftTotal - parsedMeta.total_amount) > 1 && (
+                  <p className="text-[11px] bg-amber-50 text-amber-900 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                    Soma dos itens marcados difere do total lido no cupom (OCR/descontos). Revise
+                    antes de importar.
+                  </p>
+                )}
+
+                <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                  {draftItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="border border-slate-200 rounded-xl p-2.5 space-y-2 bg-slate-50"
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={item.selected}
+                          onChange={(e) =>
+                            updateDraftItem(item.id, { selected: e.target.checked })
+                          }
+                        />
+                        <input
+                          type="text"
+                          value={item.raw_description}
+                          onChange={(e) =>
+                            updateDraftItem(item.id, { raw_description: e.target.value })
+                          }
+                          className="flex-1 border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white"
+                        />
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={item.quantity}
+                          onChange={(e) =>
+                            updateDraftItem(item.id, {
+                              quantity: Math.max(0.1, Number(e.target.value) || 1),
+                            })
+                          }
+                          className="border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white"
+                          aria-label="Quantidade"
+                        />
+                        <input
+                          type="text"
+                          value={item.unit}
+                          onChange={(e) => updateDraftItem(item.id, { unit: e.target.value })}
+                          className="border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white"
+                          aria-label="Unidade"
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={item.unit_price}
+                          onChange={(e) =>
+                            updateDraftItem(item.id, {
+                              unit_price: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white"
+                          aria-label="Preço unitário"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <select
+                    value={importTargetCol}
+                    onChange={(e) => setImportTargetCol(e.target.value)}
+                    className="border border-slate-300 rounded-lg px-2 py-2 text-xs bg-white"
+                  >
+                    {columns.map((col) => (
+                      <option key={col.key} value={col.key}>
+                        → {col.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={importingReceipt || draftItems.every((d) => !d.selected)}
+                    onClick={handleImportDraftItems}
+                    className="flex-1 bg-slate-900 disabled:opacity-50 text-white font-semibold py-2 rounded-lg text-xs"
+                  >
+                    {importingReceipt
+                      ? "Importando..."
+                      : `Confirmar (${draftItems.filter((d) => d.selected).length}) no Kanban`}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {parseResult && (
-              <pre className="text-[11px] bg-slate-900 text-emerald-200 p-3 rounded-lg overflow-x-auto max-h-80">
-                {parseResult}
-              </pre>
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowRawJson((v) => !v)}
+                  className="text-[11px] font-semibold text-slate-600 underline"
+                >
+                  {showRawJson ? "Ocultar JSON bruto" : "Ver JSON bruto do OCR"}
+                </button>
+                {showRawJson && (
+                  <pre className="mt-1.5 text-[11px] bg-slate-900 text-emerald-200 p-3 rounded-lg overflow-x-auto max-h-64">
+                    {parseResult}
+                  </pre>
+                )}
+              </div>
             )}
           </div>
         </div>
