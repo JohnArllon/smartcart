@@ -121,6 +121,13 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
 const DEFAULT_WORKSPACE_ID =
   process.env.NEXT_PUBLIC_WORKSPACE_ID || "00000000-0000-0000-0000-000000000001";
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function resolveWorkspaceId(): string {
+  if (typeof window === "undefined") return DEFAULT_WORKSPACE_ID;
+  const w = new URLSearchParams(window.location.search).get("w")?.trim() || "";
+  return UUID_REGEX.test(w) ? w : DEFAULT_WORKSPACE_ID;
+}
+
 // Resolve a API Go usando o host atual quando acessado pelo celular na LAN (ex.: 192.168.0.19:8080)
 function resolveApiBase(): string {
   if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
@@ -142,9 +149,10 @@ function slugifyColumnKey(name: string) {
 }
 
 export default function SmartCartPage() {
+  const [workspaceId] = useState<string>(() => resolveWorkspaceId());
   // Chaves de cache local isoladas por workspace
-  const colsStorageKey = `smartcart_cols_${DEFAULT_WORKSPACE_ID}`;
-  const cardsStorageKey = `smartcart_cards_${DEFAULT_WORKSPACE_ID}`;
+  const colsStorageKey = `smartcart_cols_${workspaceId}`;
+  const cardsStorageKey = `smartcart_cards_${workspaceId}`;
 
   // Aba ativa e estado principal do quadro Kanban
   const [activeTab, setActiveTab] = useState<"KANBAN" | "SCAN">("KANBAN");
@@ -166,7 +174,7 @@ export default function SmartCartPage() {
   // IDs selecionados para estorno, movimentação ou remoção em lote
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
-  const orderStorageKey = `smartcart_order_${DEFAULT_WORKSPACE_ID}`;
+  const orderStorageKey = `smartcart_order_${workspaceId}`;
   const [cardOrder, setCardOrder] = useState<Record<string, string[]>>({});
 
   useEffect(() => {
@@ -267,7 +275,7 @@ export default function SmartCartPage() {
     let localCards: KanbanCard[] = [];
 
     try {
-      const res = await fetch(`${resolveApiBase()}/api/v1/kanban?workspace_id=${DEFAULT_WORKSPACE_ID}`);
+      const res = await fetch(`${resolveApiBase()}/api/v1/kanban?workspace_id=${workspaceId}`);
       if (res.ok) {
         const data: KanbanCard[] = await res.json();
         if (Array.isArray(data) && data.length > 0) {
@@ -305,7 +313,7 @@ export default function SmartCartPage() {
     }
 
     try {
-      const res = await fetch(`${resolveApiBase()}/api/v1/kanban?workspace_id=${DEFAULT_WORKSPACE_ID}`);
+      const res = await fetch(`${resolveApiBase()}/api/v1/kanban?workspace_id=${workspaceId}`);
       if (res.ok) {
         const data: KanbanCard[] = await res.json();
         if (Array.isArray(data) && data.length > 0) {
@@ -394,7 +402,7 @@ export default function SmartCartPage() {
     const apiBase = resolveApiBase();
     const tempCard: KanbanCard = {
       id: `local-${Date.now()}`,
-      workspace_id: DEFAULT_WORKSPACE_ID,
+      workspace_id: workspaceId,
       title: newTitle.trim(),
       category: currentColObj?.label || "Mercado",
       card_color: newColor,
@@ -410,7 +418,7 @@ export default function SmartCartPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          workspace_id: DEFAULT_WORKSPACE_ID,
+          workspace_id: workspaceId,
           title: tempCard.title,
           category: tempCard.category,
           card_color: tempCard.card_color,
@@ -724,7 +732,7 @@ export default function SmartCartPage() {
     for (let i = 0; i < selected.length; i++) {
       const item = selected[i];
       const payload = {
-        workspace_id: DEFAULT_WORKSPACE_ID,
+        workspace_id: workspaceId,
         title: item.raw_description.trim(),
         category: parsedMeta?.store_name || targetColObj?.label || "Mercado",
         card_color: POSTIT_COLORS[0],
@@ -750,7 +758,7 @@ export default function SmartCartPage() {
 
       createdCards.push({
         id: `local-${Date.now()}-${i}`,
-        workspace_id: DEFAULT_WORKSPACE_ID,
+        workspace_id: workspaceId,
         title: payload.title,
         category: payload.category,
         card_color: payload.card_color,
