@@ -151,7 +151,7 @@ func (s *Server) createKanbanCard(w http.ResponseWriter, r *http.Request) {
 		)
 		RETURNING id, position
 	`, req.WorkspaceID, req.CanonicalProductID, req.Title, req.Category, req.CardColor,
-		req.ColumnStatus, req.PlannedQty, req.UnitLabel, req.Notes, req.OriginColumn,
+		req.ColumnStatus, req.PlannedQty, req.UnitLabel, req.Notes,
 	).Scan(&req.ID, &req.Position)
 
 	if err != nil {

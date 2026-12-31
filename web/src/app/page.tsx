@@ -131,9 +131,9 @@ function resolveWorkspaceId(): string {
 
 // Resolve a API Go usando o host atual quando acessado pelo celular na LAN (ex.: 192.168.0.19:8080)
 function resolveApiBase(): string {
-  if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
+  // Em produção (HTTPS / Cloudflare Tunnel), usa caminho relativo para passar pelo proxy do Next.js
   if (typeof window !== "undefined" && window.location.hostname !== "localhost") {
-    return `http://${window.location.hostname}:8080`;
+    return "";
   }
   return API_BASE;
 }
