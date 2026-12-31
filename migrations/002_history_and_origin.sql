@@ -1,0 +1,2 @@
+ALTER TABLE kanban_cards
+  ADD COLUMN IF NOT EXISTS origin_column TEXT NOT NULL DEFAULT 'TO_BUY';

@@ -16,6 +16,7 @@ import {
   arrayMove,
 } from "@dnd-kit/sortable";
 import { SortableCard } from "../components/SortableCard";
+import { HistoryPanel, type HistoryPurchase } from "../components/HistoryPanel";
 
 // Chaves base das colunas principais do fluxo de compras
 type BuiltinKey = "PANTRY" | "TO_BUY" | "IN_CART" | "BOUGHT";
@@ -155,8 +156,15 @@ export default function SmartCartPage() {
   const cardsStorageKey = `smartcart_cards_${workspaceId}`;
 
   // Aba ativa e estado principal do quadro Kanban
-  const [activeTab, setActiveTab] = useState<"KANBAN" | "SCAN">("KANBAN");
+  const [activeTab, setActiveTab] = useState<"KANBAN" | "SCAN" | "HISTORY">("KANBAN");
   const [columns, setColumns] = useState<KanbanColumn[]>(DEFAULT_COLUMNS);
+  const [historyList, setHistoryList] = useState<HistoryPurchase[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [showCheckoutModal, setShowCheckoutModal] = useState(false);
+  const [checkoutStore, setCheckoutStore] = useState("");
+  const [checkoutDate, setCheckoutDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [checkoutTotal, setCheckoutTotal] = useState("");
+  const [checkoutSaving, setCheckoutSaving] = useState(false);
   const [activeCol, setActiveCol] = useState<string>("TO_BUY");
   const [cards, setCards] = useState<KanbanCard[]>([]);
 
@@ -817,6 +825,77 @@ export default function SmartCartPage() {
     [draftItems]
   );
 
+  const boughtCards = useMemo(
+    () => cards.filter((c) => c.column_status === "BOUGHT"),
+    [cards]
+  );
+
+  const boughtTotal = useMemo(
+    () =>
+      boughtCards.reduce(
+        (acc, c) => acc + (Number(c.planned_qty) || 0) * (Number(c.shelf_unit_price) || 0),
+        0
+      ),
+    [boughtCards]
+  );
+
+  const fetchHistory = async () => {
+    setHistoryLoading(true);
+    try {
+      const wsParam = new URLSearchParams(window.location.search).get("w") || "00000000-0000-0000-0000-000000000001";
+      const res = await fetch(`${API_BASE}/api/v1/history?workspace_id=${encodeURIComponent(wsParam)}`);
+      if (res.ok) {
+        const data = await res.json();
+        setHistoryList(Array.isArray(data) ? data : []);
+      }
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "HISTORY") {
+      fetchHistory();
+    }
+  }, [activeTab]);
+
+  const openCheckoutModal = () => {
+    setCheckoutStore("");
+    setCheckoutDate(new Date().toISOString().slice(0, 10));
+    setCheckoutTotal(boughtTotal.toFixed(2));
+    setShowCheckoutModal(true);
+  };
+
+  const handleCheckoutSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkoutStore.trim()) return;
+    setCheckoutSaving(true);
+    try {
+      const wsParam = new URLSearchParams(window.location.search).get("w") || "00000000-0000-0000-0000-000000000001";
+      const parsedTotal = parseFloat(checkoutTotal.replace(",", "."));
+      const res = await fetch(`${API_BASE}/api/v1/history/checkout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace_id: wsParam,
+          store_name: checkoutStore.trim(),
+          issued_at: checkoutDate,
+          total_amount: Number.isFinite(parsedTotal) ? parsedTotal : boughtTotal,
+        }),
+      });
+      if (res.ok) {
+        setShowCheckoutModal(false);
+        await fetchHistory();
+        window.location.reload();
+      } else {
+        const msg = await res.text();
+        alert(`Erro ao salvar no histórico: ${msg}`);
+      }
+    } finally {
+      setCheckoutSaving(false);
+    }
+  };
+
   return (
     <main className="min-h-screen bg-slate-100 text-slate-900 pb-24 max-w-md mx-auto">
       {/* Cabeçalho fixo com subtotal do carrinho e alternância de abas */}
@@ -847,10 +926,33 @@ export default function SmartCartPage() {
           >
             Nota / PDF
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("HISTORY")}
+            className={`px-3 py-1.5 rounded-lg font-medium ${
+              activeTab === "HISTORY" ? "bg-amber-300 text-slate-950" : "bg-slate-800 text-slate-200"
+            }`}
+          >
+            Histórico
+          </button>
         </div>
       </header>
 
-      {activeTab === "KANBAN" ? (
+      {activeTab === "HISTORY" ? (
+        <div className="p-3 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-slate-800">Histórico de Compras</h2>
+            <button
+              type="button"
+              onClick={fetchHistory}
+              className="text-xs font-medium text-emerald-700 hover:underline"
+            >
+              Atualizar
+            </button>
+          </div>
+          <HistoryPanel history={historyList} loading={historyLoading} />
+        </div>
+      ) : activeTab === "KANBAN" ? (
         <div className="p-3 space-y-3">
           {/* Navegação horizontal entre colunas + gatilho do gerenciador */}
           <div className="flex items-center gap-1.5 bg-white p-1.5 rounded-xl shadow-sm overflow-x-auto">
@@ -880,6 +982,27 @@ export default function SmartCartPage() {
               + Colunas
             </button>
           </div>
+
+          {activeCol === "BOUGHT" && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between shadow-sm">
+              <div>
+                <p className="text-[11px] font-medium text-emerald-700 uppercase tracking-wide">
+                  Total em Comprado ({boughtCards.length})
+                </p>
+                <p className="text-lg font-bold text-emerald-900">
+                  Total em Comprado: R$ {boughtTotal.toFixed(2)}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={boughtCards.length === 0}
+                onClick={openCheckoutModal}
+                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold px-3 py-2 rounded-lg shadow-sm"
+              >
+                Finalizar Compra
+              </button>
+            </div>
+          )}
 
           {/* Painel de criação, renomeação e exclusão de colunas customizadas */}
           {showColManager && (
@@ -1462,6 +1585,69 @@ export default function SmartCartPage() {
                 className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white"
               >
                 Salvar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+          {showCheckoutModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCheckoutSubmit}
+            className="bg-white w-full max-w-sm rounded-2xl p-4 shadow-xl space-y-3"
+          >
+            <h3 className="text-base font-bold text-slate-900">Finalizar Compra</h3>
+            <p className="text-xs text-slate-500">
+              Os itens de <strong>Comprado</strong> serão salvos no Histórico e voltarão para suas colunas originais.
+            </p>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700">Local da compra</label>
+              <input
+                type="text"
+                required
+                placeholder="Ex: Atacadão, Assaí, Carrefour..."
+                value={checkoutStore}
+                onChange={(e) => setCheckoutStore(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Data</label>
+                <input
+                  type="date"
+                  required
+                  value={checkoutDate}
+                  onChange={(e) => setCheckoutDate(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-2 py-2 text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Valor Total (R$)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={checkoutTotal}
+                  onChange={(e) => setCheckoutTotal(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCheckoutModal(false)}
+                className="px-3 py-2 text-xs font-semibold text-slate-600 rounded-lg hover:bg-slate-100"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={checkoutSaving}
+                className="px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {checkoutSaving ? "Salvando..." : "Salvar e Devolver"}
               </button>
             </div>
           </form>
