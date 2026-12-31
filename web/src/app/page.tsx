@@ -150,7 +150,14 @@ function slugifyColumnKey(name: string) {
 }
 
 export default function SmartCartPage() {
-  const [workspaceId] = useState<string>(() => resolveWorkspaceId());
+  const [workspaceId, setWorkspaceId] = useState<string>(DEFAULT_WORKSPACE_ID);
+  const [wsReady, setWsReady] = useState(false);
+
+  useEffect(() => {
+    const resolved = resolveWorkspaceId();
+    setWorkspaceId(resolved);
+    setWsReady(true);
+  }, []);
   // Chaves de cache local isoladas por workspace
   const colsStorageKey = `smartcart_cols_${workspaceId}`;
   const cardsStorageKey = `smartcart_cards_${workspaceId}`;
@@ -260,7 +267,7 @@ export default function SmartCartPage() {
   function persistColumns(next: KanbanColumn[]) {
     setColumns(next);
     try {
-      localStorage.setItem(colsStorageKey, JSON.stringify(next));
+      localStorage.setItem(`smartcart_cols_${resolveWorkspaceId()}`, JSON.stringify(next));
     } catch {
       // Ignora erro de quota para não bloquear a interface
     }
@@ -270,7 +277,7 @@ export default function SmartCartPage() {
   async function loadInitialData() {
     let localCols = DEFAULT_COLUMNS;
     try {
-      const savedCols = localStorage.getItem(colsStorageKey);
+      const savedCols = localStorage.getItem(`smartcart_cols_${resolveWorkspaceId()}`);
       if (savedCols) {
         const parsed = JSON.parse(savedCols);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -315,7 +322,7 @@ export default function SmartCartPage() {
       // Mantém dados locais quando a API está indisponível
     }
 
-    // setColumns(localCols);
+    setColumns(normalizeColumnOrder(localCols));
     if (localCards.length > 0) {
       setCards(localCards);
     }
@@ -335,9 +342,10 @@ export default function SmartCartPage() {
 
   // Carrega dados iniciais apenas na montagem do componente
   useEffect(() => {
+    if (!wsReady) return;
     loadInitialData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [wsReady, workspaceId]);
 
   // Resolve o objeto completo da coluna atualmente selecionada
   const currentColObj = useMemo(
